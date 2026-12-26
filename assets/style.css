@@ -1,0 +1,724 @@
+/* ============================================================
+   窝趣（整屏大图 + 底部家具托盘可展开；原名"梦里折屋 · 放大版"）
+   一面地板(菱形) + 两面墙(平行四边形, 右上带窗)
+   竖屏整屏不滚：房间画布吃满剩余宽高 = 最大；双指捏合/拖动放大
+   底部 = 分区条(横滑) + 家具条：平时两排(横滑看全)，点「家具目录」上拉成抽屉
+   Chrome 61 / WebView 61 基线：无 aspect-ratio
+   ============================================================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  height: 100%;
+  background: #f6ecdb;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  color: #5b4a36;
+  background: #f6ecdb;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  /* 全页禁掉浏览器手势接管：老 WebView 会把手画布上的单指拖/长按当成滚动/选中，
+     直接对 body 声明 none，浏览器就不会在我们收到事件前 cancel 掉手势。 */
+  touch-action: none;
+  -ms-touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+/* ---------------- 整屏骨架：顶条 + 画布 + 底栏，页面不滚 ----------------
+   画布 flex 吃满剩余高，房间是"宽贴满"取景 → 画布越宽房间越大。 */
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* 顶条上方 30px 留白（slogan 区不贴屏顶），压掉的是房间画布；
+     有刘海时再叠 safe-area-inset-top。先写纯 30px 兜底，再写 calc+env 覆盖。 */
+  padding-top: 30px;
+  padding-top: calc(30px + env(safe-area-inset-top));
+  padding-right: 0;
+  padding-bottom: 0;
+  padding-left: 0;
+}
+
+/* ---------------- 顶部一条（三态：标题 / 物品 / 分区；同槽切换） ---------------- */
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 5px;
+  background: #f6ecdb;
+  min-height: 48px;   /* 三态内容高矮不一（标题态最满）：整条定高，切"窝趣/物品操作/分区"高度不变 */
+  z-index: 8;
+}
+/* 态1：标题 + slogan */
+.home {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.seal {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #f6ecdb;
+  box-shadow: 0 2px 7px rgba(244, 100, 138, 0.35);
+}
+.seal .sealpic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.titles { flex: 1; min-width: 0; }
+.titles h1 { font-size: 17px; letter-spacing: 2px; color: #7c4a3c; font-weight: 800; line-height: 1.1; }
+.titles .sub { font-size: 10px; color: #b0967c; margin-top: 1px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 态2：选中物品（与标题同槽，默认 display:none，JS 切换 flex） */
+.headsel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.headsel .who {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #a9673f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.act {
+  flex: none;
+  border: 1px solid #ead9bc;
+  background: #fffdf6;
+  color: #8a6a48;
+  border-radius: 13px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.act.primary { background: #e06a86; color: #fff; border-color: #e06a86; }
+.act.on { background: #ffe0e8; border-color: #f4648a; color: #b23a5c; }
+
+/* ---------------- 画布：房间白卡吃满剩余宽高 ----------------
+   SVG 绝对铺满（width/height=实测，1:1）；右上叠 ＋/－/回中；底部叠读数胶囊。 */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 6px;
+  border-radius: 12px;
+  background:
+    linear-gradient(rgba(56, 74, 122, .05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 74, 122, .05) 1px, transparent 1px),
+    #fffef8;
+  background-size: 22px 22px;
+  border: 1px solid rgba(86, 104, 148, .45);
+  box-shadow: 0 8px 18px rgba(90, 90, 120, .22);
+  overflow: hidden;
+  touch-action: none;
+}
+.svghost {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  /* 手势必须落在 svg 自己头上就声明 none（只写父级 .stage，老引擎可能不认祖先链） */
+  touch-action: none;
+  -ms-touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 读数 / 提示：画布内下缘一条小胶囊（几何统计 + flash 同槽） */
+.note {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 4px;
+  z-index: 4;
+  text-align: center;
+  font-size: 10px;
+  color: #8a6a48;
+  line-height: 1.5;
+  background: rgba(255, 253, 246, .82);
+  border: 1px solid #efe0c6;
+  border-radius: 9px;
+  padding: 2px 8px;
+  pointer-events: none;
+}
+.note b { color: #7c4a3c; }
+
+/* 画布右上角缩放钮 + 左右微移（放大后左右看房间）：一排圆钮排在一起 */
+.zooms {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.zbtn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid #ead9bc;
+  background: rgba(255, 253, 246, .94);
+  color: #8a6a48;
+  font-size: 17px;
+  line-height: 1;
+  font-family: inherit;
+  box-shadow: 0 2px 6px rgba(90, 70, 60, .18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.zbtn:active { transform: scale(.9); }
+.zbtn.zhome { font-size: 15px; }
+
+/* ---------------- 底栏托盘：分区条(横滑) + 家具目录行/抽屉 ----------------
+   平时收成两行（分区可选 + 家具一行）；点「家具目录 ▲」抽屉上拉变 4 列网格。 */
+.bottom {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  background: #f6ecdb;
+  z-index: 6;
+}
+.zone-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.zone-row::-webkit-scrollbar,
+.palleterow::-webkit-scrollbar { display: none; }
+.zone-row .zlab { font-size: 10px; color: #b0967c; flex: none; }
+
+.palbar-lbl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  font-size: 11px;
+  color: #7c4a3c;
+}
+.palbtn {
+  flex: none;
+  border: 1px solid #e2cfa9;
+  background: #fff8ea;
+  color: #8a6a48;
+  border-radius: 12px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: inherit;
+  letter-spacing: .5px;
+  white-space: nowrap;
+}
+.palbtn:active { background: #fdf0e2; transform: scale(.96); }
+.clrall {
+  flex: none;
+  border: 1px solid #ead9bc;
+  background: #fffdf6;
+  color: #a9673f;
+  border-radius: 12px;
+  padding: 3px 9px;
+  font-size: 10px;
+  font-family: inherit;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.clrall:active { background: #fdf0e2; transform: scale(.96); }
+
+/* 家具行：平时两排横滑（先竖排满一列、再向右换列 → 左右滑动看全）；
+   点「家具目录 ▲」抽屉上拉变 4 列网格。 */
+.palleterow {
+  display: flex;
+  flex-direction: column;   /* 列向：竖着两格为一列，换列后横向溢出滚动 */
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: flex-start;  /* 卡片保持自身宽高，不许沿横轴拉伸 */
+  gap: 7px;
+  margin: 0;
+  height: 137px;            /* 两排高 = 卡高64×2 + 行距7；第三格放不下→换到右一列 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.pal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  flex: none;
+  width: 52px;
+  height: 64px;
+  min-width: 0;
+  padding: 3px 2px 4px;
+  border: 1px solid #e7dcc6;
+  border-radius: 9px;
+  background: #fffdf6;
+  font-family: inherit;
+}
+.pal img {
+  width: 100%;
+  height: 30px;
+  object-fit: contain;
+  margin-bottom: 2px;
+}
+.pal span {
+  font-size: 10px;
+  line-height: 1.2;
+  color: #6c7898;
+  margin-top: 1px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pal small {
+  font-size: 8px;
+  line-height: 1.2;
+  color: #b3a187;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pal:active { transform: scale(.94); background: #fdf3e0; }
+
+/* 抽屉拉开（#app.drawer）：改回横向 wrap = 4 列可滚网格，占掉画布下部一些高 */
+#app.drawer .bottom { padding-top: 8px; }
+#app.drawer .palleterow {
+  flex-direction: row;      /* 还原行向，抵消平时"列向换行"的写法 */
+  flex-wrap: wrap;
+  align-items: stretch;
+  align-content: flex-start;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  height: 34vh;
+  min-height: 140px;
+  max-height: 40vh;
+  padding: 2px 2px 4px 0;
+}
+#app.drawer .palleterow .pal {
+  flex: 0 0 calc((100% - 3 * 7px) / 4);   /* 一行 4 个：图更大更好点 */
+  width: auto;
+  height: auto;
+  padding: 5px 2px 6px;
+  border-radius: 11px;
+}
+#app.drawer .palleterow .pal img { height: 42px; margin-bottom: 4px; }
+#app.drawer .palleterow .pal span { font-size: 11px; }
+#app.drawer .palleterow .pal small { font-size: 9px; }
+
+/* ---------------- 换墙纸小窗（长按左墙弹出） ----------------
+   整屏半透明遮罩 + 居中白卡；色块是圆形，当前色带一圈高亮。 */
+.wpwrap {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background: rgba(70, 50, 40, .35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+}
+.wpcard {
+  width: 100%;
+  max-width: 344px;
+  background: #fffdf6;
+  border-radius: 18px;
+  padding: 18px 14px 14px;
+  box-shadow: 0 18px 44px rgba(80, 60, 40, .35);
+  border: 1px solid #f0e2c8;
+}
+.wptitle {
+  font-size: 17px;
+  font-weight: 800;
+  color: #7c4a3c;
+  text-align: center;
+  letter-spacing: 1px;
+}
+.wpsub {
+  font-size: 11px;
+  color: #b0967c;
+  text-align: center;
+  margin: 4px 4px 12px;
+  line-height: 1.6;
+}
+.wpswat {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+.sw {
+  width: 62px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.sw i {
+  display: block;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid rgba(120, 90, 60, .22);
+  box-shadow: 0 2px 5px rgba(80, 60, 40, .12);
+}
+/* 整套贴图缩略格：圆形里放一张墙纸小图（object-fit cover 裁成圆形） */
+.sw i.swth {
+  overflow: hidden;
+  border-radius: 50%;
+}
+.sw i.swth img {
+  display: block;
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+}
+.sw.on i {
+  outline: 3px solid #e06a86;
+  outline-offset: 2px;
+}
+.sw span { font-size: 11px; color: #7c4a3c; }
+.sw:active i { transform: scale(.9); }
+.wpclose {
+  display: block;
+  width: 100%;
+  border: 1px solid #ead9bc;
+  background: #fbf4e4;
+  color: #8a6a48;
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+.wpclose:active { background: #f2e2c2; }
+
+/* ---------------- 分区：顶栏"分区"入口 + 分区编辑条 + 分区色条 ---------------- */
+.home .act#zoneBtn { flex: none; }   /* 标题态右侧的"分区"按钮 */
+
+/* 顶栏第三态：正在画分区时的编辑条（与 .headsel 同槽，默认隐藏）
+   左边 = 一张可横滑的分区表；右边 = 删除 / 完成。 */
+.headzone {
+  flex: 1;
+  min-width: 0;
+  display: none;   /* updateSel() 切 flex */
+  align-items: center;
+  gap: 8px;
+}
+.zstrip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.zstrip::-webkit-scrollbar { display: none; }
+.ztab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #e7dcc6;
+  background: #fffdf6;
+  border-radius: 14px;
+  padding: 4px 9px;
+  font-family: inherit;
+  color: #7c4a3c;
+  white-space: nowrap;
+}
+.ztab i {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(90, 70, 60, .2);
+}
+.ztab span { font-size: 12px; }
+.ztab.on { background: #ffe0e8; border-color: #f4648a; color: #b23a5c; }
+.headzone .act { flex: none; padding: 6px 10px; font-size: 12px; }  /* 编辑条 3 键：收紧些，分区表仍可横滑 */
+
+/* 分区色条：横屏版已被上方【底栏 .bottom 布局层】的 .zone-row 规则接管
+   （单行横向滚动、margin:0），这里不再重设 flex-wrap/margin，避免覆盖。
+   下方 .zchip/.zlab 只补 chip 长相。 */
+.zone-row .zlab { font-size: 10px; color: #b0967c; flex: none; }
+.zchip {
+  display: inline-flex;
+  flex: none;   /* 底栏分区条横向滚动时不许压缩 */
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #ead9bc;
+  background: #fffdf6;
+  border-radius: 12px;
+  padding: 3px 7px 3px 5px;
+  font-family: inherit;
+  color: #7c4a3c;
+}
+.zchip b {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  display: block;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(90, 70, 60, .2);
+}
+.zchip span { font-size: 11px; white-space: nowrap; }
+.zchip small { font-size: 9px; color: #b3a187; }
+.zchip:active { transform: scale(.96); }
+.zchip.on { background: #fff0f3; border-color: #e06a86; }
+.zchip.on small { color: #b23a5c; }
+/* 分区条行尾的 ★ = 一键全亮 / 全熄（不是色点，是金色五角星） */
+.zchip.star { padding: 3px 6px 3px 4px; }
+.zchip.star b.st {
+  width: auto;
+  height: auto;
+  flex: none;
+  display: block;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 13px;
+  line-height: 1.05;
+  color: #d9a24a;
+  background: none;
+}
+.zchip.star.on b.st { color: #e0a13c; }
+.zchip.star small { font-size: 9px; }
+
+/* ---------------- 导出整套场景（长按左上"折"章） ----------------
+   与换色窗同款遮罩，卡片里放一段只读 JSON + 复制/关闭。 */
+#exwrap { z-index: 46; }
+.exta {
+  display: block;
+  width: 100%;
+  height: 176px;
+  border: 1px solid #ead9bc;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #6c5a48;
+  font-size: 11px;
+  line-height: 1.7;
+  padding: 8px 9px;
+  margin-bottom: 12px;
+  resize: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.exrow { display: flex; gap: 8px; }
+.exrow .wpclose { flex: 1; margin: 0; }
+#exCopy { background: #e06a86; border-color: #e06a86; color: #fff; }
+#exCopy:active { background: #c94f6e; }
+
+/* 测评弹层：卡片内 称号/四维星星/吐槽/逐区建议 + 可复制文案框 */
+#revwrap { z-index: 46; }
+#revwrap .wpcard { max-width: 366px; }
+.revtag {
+  text-align: center;
+  font-size: 14px;
+  color: #7c4a3c;
+  margin: 2px 2px 6px;
+  letter-spacing: 1px;
+}
+.revtag b { color: #e06a86; }
+.revdims {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 4px 6px;
+}
+.revdim {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: #7c4a3c;
+}
+.revdim b { font-size: 16px; letter-spacing: 1px; }
+.revroast {
+  font-size: 12px;
+  color: #8a6a48;
+  line-height: 1.7;
+  background: #fffaf0;
+  border: 1px solid #f0e2c8;
+  border-radius: 10px;
+  padding: 6px 9px;
+  text-align: center;
+  margin-bottom: 4px;
+}
+.revlbl {
+  font-size: 11px;
+  color: #b0967c;
+  margin: 8px 2px 3px;
+  letter-spacing: 1px;
+}
+.revzone { font-size: 11px; color: #8a6a48; line-height: 1.8; }
+.revzone.ok { color: #7f9a6d; }
+.exta.revshort { height: 96px; margin-top: 10px; }
+#revCopy { background: #e06a86; border-color: #e06a86; color: #fff; }
+#revCopy:active { background: #c94f6e; }
+.exrow.share { margin-top: 8px; }
+#revXhs { background: #e06a86; border-color: #e06a86; color: #fff; }
+#revXhs:active { background: #c94f6e; }
+.revpre { margin-top: 8px; }
+.revpre img { display: block; width: 100%; border-radius: 10px; border: 1px solid #ead9bc; background: #f6ecdb; }
+.revstat { min-height: 14px; margin-top: 6px; text-align: center; font-size: 11px; color: #a08c6f; }
+
+/* 窗外照片菜单（长按右墙窗户弹出）：几个动作按钮上下排 */
+#wmenu .wpclose { margin-top: 9px; }
+#wmenu #winPick { background: #8a7fd8; border-color: #8a7fd8; color: #fff; }
+#wmenu #winPick:active { background: #6f62bf; }
+
+/* 测评弹层：称号下方的"为什么"理由行（浅色小字，居中） */
+.revwhy {
+  font-size: 12px;
+  color: #a98d6f;
+  text-align: center;
+  background: #fffaf0;
+  border: 1px dashed #e8dcc2;
+  border-radius: 9px;
+  padding: 5px 8px;
+  margin: 0 2px 6px;
+  line-height: 1.6;
+}
+/* 测评弹层：其它"也满足"的称号一排小徽章，点它看该称号的吐槽（再点回主称号） */
+.revchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 2px 6px;
+}
+.revchips .revlbl { display: none; }
+.revchip {
+  border: 1px solid #ead9bc;
+  background: #fffdf6;
+  color: #8a6a48;
+  border-radius: 13px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1.4;
+}
+.revchip:active { transform: scale(.95); }
+.revchip.on {
+  background: #ffe0e8;
+  border-color: #e06a86;
+  color: #b23a5c;
+}
+
+/* 分区条行尾的格线开关 chip：在 ★ 右边，开/关地板 12×12 格线
+   （.on = 格线开着）。没有色点，就两个字 + 开/关。 */
+.zchip.grd { padding: 3px 7px; }
+.zchip.grd.on { background: #fff0f3; border-color: #e06a86; }
+
+/* ---------------- 命名档（长按左上「折」章弹出） ----------------
+   名字输入一行 + 已存档列表（换上 / 删），z 放在普通遮罩(40)之上、
+   导出窗(46)之下，方便点次级"复制整房 JSON"时盖在上面。 */
+#svwrap { z-index: 45; }
+#svwrap .wpcard { max-width: 366px; }
+.svrow { display: flex; gap: 8px; margin-bottom: 6px; }
+.svname {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #ead9bc;
+  background: #fffaf0;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #5b4a36;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.svgo { width: auto; flex: none; margin: 0; padding: 8px 12px; }
+.svlist {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 4px 0 12px;
+}
+.svitem { display: flex; align-items: center; gap: 6px; }
+.svitem .svnm {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #7c4a3c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.svl { width: auto; flex: none; margin: 0; padding: 6px 13px; font-size: 12px; }
+.svl.svd { background: #fff; border-color: #ead9bc; color: #c0392b; }
+.svempty {
+  font-size: 11px;
+  color: #b0967c;
+  text-align: center;
+  padding: 10px 4px;
+  line-height: 1.6;
+}
+
+/* ---------------- 横屏矮视口适配 ----------------
+   手机横过来高度只有 ~360-430px：弹层白卡最高不超过视口、内部可滚，
+   不会被裁掉下面的按钮；分区编辑条/折叠章弹层同享。 */
+.wpwrap .wpcard {
+  max-height: calc(100vh - 14px);
+  overflow-y: auto;
+}
+@media (max-height: 480px) {
+  .wpwrap { padding: 10px; }
+  .wpsub { margin-bottom: 8px; }
+  .wpcard { padding: 12px 12px 10px; }
+}
